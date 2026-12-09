@@ -127,7 +127,9 @@ class RecommendationService:
                 strength = max(curated_strength(pref_key, key), learned_links.get((pref_key, key), 0.0))
                 if strength > 0:
                     pairs.append((abs(pref.weight) * strength, pref_key, key))
-        pairs.sort(key=lambda p: p[0], reverse=True)
+        # Strongest first. On a tie a dislike wins (an "avoid" signal shouldn't be outvoted by an equally
+        # strong "like"), then names break any remaining tie, so the result never depends on row order.
+        pairs.sort(key=lambda p: (-p[0], preferences[p[1]].weight > 0, p[1], p[2]))
 
         used_prefs: set[str] = set()
         used_tags: set[str] = set()

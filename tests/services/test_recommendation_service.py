@@ -1,3 +1,4 @@
+import pytest
 import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -386,3 +387,23 @@ async def test_broad_preference_skips_the_cooccurrence_query():
     await service.get_recommendations(FAKE_USER)
 
     assert service.repository.cooccurrence_requested_for is None
+
+
+@pytest.mark.parametrize("dislike_first", [True, False])
+async def test_tied_like_and_dislike_on_one_related_tag_resolve_the_same_way_in_any_order(dislike_first):
+    # "revenge" (liked) and "vigilante" (disliked) are both 0.5-related to "vengeance". The result used
+    # to depend on row order (+0.5 or -0.5); the dislike now always wins the tie.
+    liked, disliked = make_tag("revenge"), make_tag("vigilante")
+    rows = [(liked.id, liked.name, "POSITIVE", "Kill Bill"), (disliked.id, disliked.name, "NEGATIVE", "Death Wish")]
+    if dislike_first:
+        rows.reverse()
+    anchor = make_tag("Space Opera")
+    rows.append((anchor.id, anchor.name, "POSITIVE", "Dune"))
+    film = make_work("Vengeance Film", [make_work_tag(anchor), make_work_tag(make_tag("Vengeance"))])
+    service = make_service(tag_rows=rows, candidates=[film])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert recs[0].score == 0.5  # 1 (exact) - 0.5 (disliked related)
+    related = [m for m in recs[0].matched_tags if m.match_type == "RELATED"]
+    assert [(m.tag_name, m.via_tag, m.weight) for m in related] == [("Vengeance", "vigilante", -0.5)]

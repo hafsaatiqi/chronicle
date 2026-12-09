@@ -60,7 +60,10 @@ _NOT_PLURAL = {
 }
 
 # Plurals ending in "es" whose singular keeps the "e".
-_ES_KEEPS_E = {"shoes", "canoes", "toes", "foes", "aches", "headaches", "caches", "niches", "axes"}
+_ES_KEEPS_E = {
+    "shoes", "canoes", "toes", "foes", "axes", "aches", "headaches", "caches", "niches", "moustaches",
+    "mustaches", "avalanches", "cliches", "psyches", "quiches", "attaches", "panaches",
+}
 
 # Raw spellings that mean the same thing as a canonical tag. Keys and values are normalized at load.
 _ALIASES_RAW = {

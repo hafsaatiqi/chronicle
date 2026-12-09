@@ -83,3 +83,9 @@ async def test_get_keywords_returns_none_when_tmdb_fails(monkeypatch):
     _patch_transport(monkeypatch, lambda request: httpx.Response(503))
 
     assert await TMDBService().get_keywords("238") is None
+
+
+async def test_get_keywords_for_a_film_tmdb_removed_is_empty_not_a_failure(monkeypatch):
+    _patch_transport(monkeypatch, lambda request: httpx.Response(404))
+
+    assert await TMDBService().get_keywords("238") == []

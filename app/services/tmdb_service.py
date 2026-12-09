@@ -28,12 +28,14 @@ class TMDBService:
             return []
 
     async def get_keywords(self, tmdb_id: str) -> list[str] | None:
-        """Keyword names for one film, or None if TMDB couldn't be reached (so callers can retry later)."""
+        """Keyword names for one film; [] if TMDB no longer has it; None if TMDB couldn't be reached (retry later)."""
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 response = await client.get(
                     f"{TMDB_BASE_URL}/movie/{tmdb_id}/keywords", params={"api_key": settings.tmdb_api_key}
                 )
+                if response.status_code == 404:
+                    return []  # TMDB no longer has this film; retrying won't help
                 response.raise_for_status()
         except httpx.HTTPError:
             return None

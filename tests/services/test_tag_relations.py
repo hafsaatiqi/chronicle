@@ -36,6 +36,8 @@ class TestNormalizeTagKey:
         assert normalize_tag_key("Witches") == normalize_tag_key("witch")
         assert normalize_tag_key("Superheroes") == normalize_tag_key("superhero")
         assert normalize_tag_key("Shoes") == "shoe"
+        assert normalize_tag_key("Moustaches") == normalize_tag_key("moustache")
+        assert normalize_tag_key("Avalanches") == normalize_tag_key("avalanche")
 
     def test_ampersand_and_punctuation(self):
         assert normalize_tag_key("Sword & Sorcery") == normalize_tag_key("sword and sorcery")
