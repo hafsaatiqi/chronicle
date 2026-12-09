@@ -92,16 +92,41 @@ async def test_invalid_sentiment_is_rejected():
     service.tag_repository.get_or_create.assert_not_called()
 
 
-async def test_list_tags_has_no_ownership_check():
+async def test_owner_can_list_tags():
     service = make_service()
+    interaction = make_interaction(OWNER_ID)
+    service.interaction_repository.get_by_id.return_value = interaction
     tag = SimpleNamespace(name="Slow Burn", category="PACING")
     link = SimpleNamespace(tag_id=uuid.uuid4(), tag=tag, sentiment="POSITIVE")
     service.interaction_tag_repository.list_tags_for_interaction.return_value = [link]
 
-    result = await service.list_tags(uuid.uuid4())
+    result = await service.list_tags(OWNER, interaction.id)
 
     assert len(result) == 1
     assert result[0].tag_name == "Slow Burn"
+    service.interaction_tag_repository.list_tags_for_interaction.assert_awaited_once_with(interaction.id)
+
+
+async def test_listing_someone_elses_tags_is_forbidden():
+    service = make_service()
+    interaction = make_interaction(uuid.uuid4())
+    service.interaction_repository.get_by_id.return_value = interaction
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.list_tags(OWNER, interaction.id)
+
+    assert exc_info.value.status_code == 403
+    service.interaction_tag_repository.list_tags_for_interaction.assert_not_called()
+
+
+async def test_listing_tags_of_a_missing_interaction_is_not_found():
+    service = make_service()
+    service.interaction_repository.get_by_id.return_value = None
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.list_tags(OWNER, uuid.uuid4())
+
+    assert exc_info.value.status_code == 404
 
 
 async def test_removing_own_tag_deletes_link_and_commits():

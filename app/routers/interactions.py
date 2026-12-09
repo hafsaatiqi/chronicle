@@ -59,9 +59,13 @@ async def tag_interaction(
 
 
 @router.get("/{interaction_id}/tags", response_model=list[InteractionTagResponse])
-async def list_interaction_tags(interaction_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+async def list_interaction_tags(
+    interaction_id: uuid.UUID,
+    user: User = Depends(get_or_create_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     service = TagService(db)
-    return await service.list_tags(interaction_id)
+    return await service.list_tags(user, interaction_id)
 
 
 @router.delete("/{interaction_id}/tags/{tag_id}", status_code=http_status.HTTP_204_NO_CONTENT)
