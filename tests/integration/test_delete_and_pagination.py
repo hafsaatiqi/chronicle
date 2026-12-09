@@ -28,7 +28,7 @@ async def test_delete_interaction_removes_it_and_its_tags_and_stops_driving_recs
     assert r.status_code == 204 and r.content == b""
 
     assert (await client.get("/interactions/me", headers=alice)).json() == []
-    assert (await client.get(f"/interactions/{book['id']}/tags")).json() == []
+    assert (await client.get(f"/interactions/{book['id']}/tags", headers=alice)).status_code == 404
     assert (await client.get("/recommendations", headers=alice)).json() == []  # taste signal went with it
 
     # the work itself stays in the shared catalog and can be logged again
@@ -64,13 +64,13 @@ async def test_remove_tag_from_interaction(client, auth_headers):
 
     r = await client.delete(f"/interactions/{book['id']}/tags/{tags['slow burn']}", headers=alice)
     assert r.status_code == 204
-    remaining = (await client.get(f"/interactions/{book['id']}/tags")).json()
+    remaining = (await client.get(f"/interactions/{book['id']}/tags", headers=alice)).json()
     assert [t["tag_name"].lower() for t in remaining] == ["science fiction"]
 
     # removing again, or a tag never attached, is a 404; the other tag is unaffected
     assert (await client.delete(f"/interactions/{book['id']}/tags/{tags['slow burn']}", headers=alice)).status_code == 404
     assert (await client.delete(f"/interactions/{book['id']}/tags/{uuid.uuid4()}", headers=alice)).status_code == 404
-    assert len((await client.get(f"/interactions/{book['id']}/tags")).json()) == 1
+    assert len((await client.get(f"/interactions/{book['id']}/tags", headers=alice)).json()) == 1
 
 
 async def test_shelf_pagination_orders_newest_first_and_pages_without_overlap(client, auth_headers):

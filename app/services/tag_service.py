@@ -50,8 +50,10 @@ class TagService:
 
         return InteractionTagResponse(tag_id=tag.id, tag_name=tag.name, category=tag.category, sentiment=sentiment)
 
-    async def list_tags(self, interaction_id: uuid.UUID) -> list[InteractionTagResponse]:
-        links = await self.interaction_tag_repository.list_tags_for_interaction(interaction_id)
+    async def list_tags(self, user: User, interaction_id: uuid.UUID) -> list[InteractionTagResponse]:
+        # Tags carry a user's private likes and dislikes, so only the log's owner may read them.
+        interaction = await self._get_owned_interaction(user, interaction_id)
+        links = await self.interaction_tag_repository.list_tags_for_interaction(interaction.id)
         return [
             InteractionTagResponse(
                 tag_id=link.tag_id,

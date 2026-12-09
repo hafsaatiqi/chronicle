@@ -16,6 +16,7 @@ PROTECTED = [
     ("POST", f"/interactions/{_ID}/tags", {"tag_name": "x", "sentiment": "POSITIVE"}),
     ("DELETE", f"/interactions/{_ID}", None),
     ("DELETE", f"/interactions/{_ID}/tags/{_ID}", None),
+    ("GET", f"/interactions/{_ID}/tags", None),
     ("GET", "/recommendations", None),
 ]
 
@@ -23,7 +24,6 @@ PUBLIC = [
     ("GET", "/health", 200),
     ("GET", "/works/search?q=dune", 200),
     ("GET", f"/works/{_ID}", 404),  # reachable without a token; the work just doesn't exist
-    ("GET", f"/interactions/{_ID}/tags", None),  # any non-auth outcome is fine
 ]
 
 

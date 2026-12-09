@@ -40,15 +40,18 @@ async def test_search_log_tag_recommend_across_mediums(client, auth_headers):
     assert len((await client.get("/interactions/me", params={"status": "FINISHED"}, headers=alice)).json()) == 1
     assert (await client.get("/interactions/me", params={"status": "WANT_TO"}, headers=alice)).json() == []
 
-    # --- tag with sentiment (auth required); reading tags is public
+    # --- tag with sentiment; reading tags is owner-only
     r = await client.post(
         f"/interactions/{interaction['id']}/tags",
         json={"tag_name": "science fiction", "sentiment": "POSITIVE", "category": "GENRE"},
         headers=alice,
     )
     assert r.status_code == 200 and r.json()["sentiment"] == "POSITIVE"
-    public_tags = (await client.get(f"/interactions/{interaction['id']}/tags")).json()
-    assert [t["tag_name"].lower() for t in public_tags] == ["science fiction"]
+    own_tags = (await client.get(f"/interactions/{interaction['id']}/tags", headers=alice)).json()
+    assert [t["tag_name"].lower() for t in own_tags] == ["science fiction"]
+    assert (await client.get(f"/interactions/{interaction['id']}/tags")).status_code == 401
+    other = await client.get(f"/interactions/{interaction['id']}/tags", headers=auth_headers("user_bob"))
+    assert other.status_code == 403
 
     # --- ingest films (mocked TMDB), then recommend
     for query in ("dune", "alien", "pride"):
