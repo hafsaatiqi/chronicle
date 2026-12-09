@@ -12,7 +12,7 @@ from app.services.open_library_service import OpenLibraryService
 from app.services.tmdb_service import TMDBService
 
 RESULT_LIMIT = 10
-MAX_CATALOG_TAGS_PER_WORK = 5
+MAX_CATALOG_TAGS_PER_WORK = 8
 _MAX_SUBJECT_LENGTH = 40
 
 _JUNK_SUBJECT_SUBSTRINGS = {
@@ -29,6 +29,11 @@ _JUNK_SUBJECT_SUBSTRINGS = {
     "bestseller",
     "reviewed",
     "nyt:",
+    # TMDB keyword noise
+    "duringcreditsstinger",
+    "aftercreditsstinger",
+    "based on",
+    "woman director",
 }
 
 _GENRE_KEYWORDS = {

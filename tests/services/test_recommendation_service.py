@@ -9,10 +9,12 @@ from app.services.recommendation_service import RecommendationService
 
 
 class FakeRecommendationRepository:
-    def __init__(self, interacted_ids=None, tag_rows=None, candidates=None):
+    def __init__(self, interacted_ids=None, tag_rows=None, candidates=None, cooccurrence_rows=None):
         self.interacted_ids = interacted_ids or set()
         self.tag_rows = tag_rows or []
         self.candidates = candidates or []
+        self.cooccurrence_rows = cooccurrence_rows or []
+        self.cooccurrence_requested_for = None
 
     async def get_user_interacted_work_ids(self, user_id):
         return self.interacted_ids
@@ -22,6 +24,10 @@ class FakeRecommendationRepository:
 
     async def get_candidate_works(self, exclude_work_ids):
         return self.candidates
+
+    async def get_tag_cooccurrence(self, tag_ids):
+        self.cooccurrence_requested_for = set(tag_ids)
+        return self.cooccurrence_rows
 
 
 def make_tag(name: str) -> Tag:
@@ -165,3 +171,137 @@ async def test_cold_start_with_no_candidate_works_returns_empty_list():
     recs = await service.get_recommendations(FAKE_USER)
 
     assert recs == []
+
+
+# --------------------------------------------------------------------------- related-tag matching
+
+
+async def test_exact_match_is_marked_exact_with_no_via_tag():
+    tag = make_tag("Science Fiction")
+    service = make_service(tag_rows=[(tag.id, tag.name, "POSITIVE", "Dune")], candidates=[make_work("Alien", [make_work_tag(tag)])])
+
+    match = (await service.get_recommendations(FAKE_USER))[0].matched_tags[0]
+
+    assert match.match_type == "EXACT"
+    assert match.via_tag is None
+
+
+async def test_spelling_variant_counts_as_exact_match_across_tag_rows():
+    user_tag = make_tag("Morally Gray")
+    catalog_tag = make_tag("moral ambiguity")
+    film = make_work("No Country for Old Men", [make_work_tag(catalog_tag)], medium="FILM")
+    service = make_service(tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Blood Meridian")], candidates=[film])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert recs[0].score == 1
+    match = recs[0].matched_tags[0]
+    assert match.match_type == "EXACT"
+    assert match.tag_name == "moral ambiguity"
+    assert match.via_tag == "Morally Gray"
+
+
+async def test_user_theme_reaches_related_catalog_tags_across_media():
+    user_tag = make_tag("moral ambiguity")
+    film = make_work("The Godfather", [make_work_tag(make_tag("Crime")), make_work_tag(make_tag("Drama"))], medium="FILM")
+    book = make_work("The Talented Mr. Ripley", [make_work_tag(make_tag("Antiheroes"))], medium="BOOK")
+    unrelated = make_work("Paddington", [make_work_tag(make_tag("Family Comedy"))], medium="FILM")
+    service = make_service(
+        tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Breaking Bad")],
+        candidates=[film, book, unrelated],
+    )
+
+    recs = await service.get_recommendations(FAKE_USER)
+    by_title = {r.work.title: r for r in recs}
+
+    assert set(by_title) == {"The Godfather", "The Talented Mr. Ripley"}
+    godfather = by_title["The Godfather"]
+    assert godfather.score == 0.5
+    match = godfather.matched_tags[0]
+    assert (match.tag_name, match.match_type, match.via_tag) == ("Crime", "RELATED", "moral ambiguity")
+    assert match.source_works == ["Breaking Bad"]
+
+
+async def test_exact_match_outranks_related_match():
+    user_tag = make_tag("antihero")
+    exact = make_work("Exact", [make_work_tag(user_tag)])
+    related = make_work("Related", [make_work_tag(make_tag("Film Noir"))])
+    service = make_service(tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Source")], candidates=[related, exact])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert [r.work.title for r in recs] == ["Exact", "Related"]
+    assert [r.score for r in recs] == [1, 0.5]
+
+
+async def test_one_preference_adds_only_its_best_related_tag_per_work():
+    user_tag = make_tag("horror")
+    stuffed = make_work(
+        "Stuffed",
+        [make_work_tag(make_tag(n)) for n in ("Ghost", "Vampire", "Zombie", "Haunted House", "Gothic")],
+    )
+    service = make_service(tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Source")], candidates=[stuffed])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert recs[0].score == 0.5
+    assert len(recs[0].matched_tags) == 1
+
+
+async def test_preference_that_matched_exactly_adds_no_related_bonus():
+    user_tag = make_tag("Crime")
+    work = make_work("Heat", [make_work_tag(user_tag), make_work_tag(make_tag("Heist"))])
+    service = make_service(tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Source")], candidates=[work])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert recs[0].score == 1
+    assert [m.match_type for m in recs[0].matched_tags] == ["EXACT"]
+
+
+async def test_disliked_theme_penalizes_related_tags():
+    liked = make_tag("Science Fiction")
+    disliked = make_tag("body horror")
+    work = make_work("The Fly", [make_work_tag(liked), make_work_tag(make_tag("Monster"))])
+    clean = make_work("Arrival", [make_work_tag(liked)])
+    service = make_service(
+        tag_rows=[(liked.id, liked.name, "POSITIVE", "Dune"), (disliked.id, disliked.name, "NEGATIVE", "Alien")],
+        candidates=[work, clean],
+    )
+
+    recs = await service.get_recommendations(FAKE_USER)
+    by_title = {r.work.title: r for r in recs}
+
+    assert by_title["Arrival"].score == 1
+    assert by_title["The Fly"].score == 0.5
+    negative = [m for m in by_title["The Fly"].matched_tags if m.sentiment == "NEGATIVE"][0]
+    assert (negative.tag_name, negative.weight, negative.via_tag) == ("Monster", -0.5, "body horror")
+
+
+async def test_cooccurring_catalog_tags_are_related():
+    user_tag = make_tag("Space Western")
+    candidate = make_work("Firefly", [make_work_tag(make_tag("Frontier"))])
+    service = make_service(
+        tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Cowboy Bebop")],
+        candidates=[candidate],
+        # 4 works share both tags; each tag is on 5 works -> Jaccard 4/6
+        cooccurrence_rows=[(user_tag.id, "Frontier", 4, 5, 5)],
+    )
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert service.repository.cooccurrence_requested_for == {user_tag.id}
+    assert recs[0].score == 0.33
+    assert recs[0].matched_tags[0].match_type == "RELATED"
+
+
+async def test_weak_cooccurrence_is_ignored():
+    user_tag = make_tag("Space Western")
+    candidate = make_work("Firefly", [make_work_tag(make_tag("Frontier"))])
+    service = make_service(
+        tag_rows=[(user_tag.id, user_tag.name, "POSITIVE", "Cowboy Bebop")],
+        candidates=[candidate],
+        cooccurrence_rows=[(user_tag.id, "Frontier", 1, 1, 1)],  # one shared work isn't evidence
+    )
+
+    assert await service.get_recommendations(FAKE_USER) == []

@@ -1,8 +1,8 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app.models.tag import Tag
 from app.models.user_interaction import UserInteraction
@@ -38,3 +38,24 @@ class RecommendationRepository:
             query = query.where(Work.id.notin_(exclude_work_ids))
         result = await self.db.execute(query)
         return list(result.scalars().all())
+
+    async def get_tag_cooccurrence(self, tag_ids: set[uuid.UUID]) -> list[tuple]:
+        """(tag_id, other_tag_name, shared_works, works_with_tag, works_with_other) for each catalog tag
+        that shares at least one work with one of `tag_ids`."""
+        if not tag_ids:
+            return []
+        source = aliased(WorkTag)
+        other = aliased(WorkTag)
+        counts = select(WorkTag.tag_id, func.count().label("n")).group_by(WorkTag.tag_id).subquery()
+        source_counts = aliased(counts)
+        other_counts = aliased(counts)
+        result = await self.db.execute(
+            select(source.tag_id, Tag.name, func.count().label("shared"), source_counts.c.n, other_counts.c.n)
+            .join(other, and_(other.work_id == source.work_id, other.tag_id != source.tag_id))
+            .join(Tag, Tag.id == other.tag_id)
+            .join(source_counts, source_counts.c.tag_id == source.tag_id)
+            .join(other_counts, other_counts.c.tag_id == other.tag_id)
+            .where(source.tag_id.in_(tag_ids))
+            .group_by(source.tag_id, other.tag_id, Tag.name, source_counts.c.n, other_counts.c.n)
+        )
+        return list(result.all())
