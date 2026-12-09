@@ -100,3 +100,5 @@ pip install -r requirements-dev.txt
 pytest -m "not integration"      # unit tests, no database needed
 pytest -m integration            # needs the database from step 4
 ```
+
+If the database isn't running, `pytest -m integration` skips its tests instead of failing them, so check the summary for "skipped" before you trust a green run. Integration tests use a separate `chronicle_test` database, so they never touch your local data.
