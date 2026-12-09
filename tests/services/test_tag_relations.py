@@ -2,6 +2,7 @@ import pytest
 
 from app.services.tag_relations import (
     COOCCURRENCE_MAX_STRENGTH,
+    can_learn_links,
     FAMILY_STRENGTH,
     cooccurrence_strength,
     curated_strength,
@@ -31,6 +32,11 @@ class TestNormalizeTagKey:
         assert normalize_tag_key("Loneliness") == "loneliness"
         assert normalize_tag_key("Chaos") == "chaos"
 
+    def test_es_plurals_match_singulars(self):
+        assert normalize_tag_key("Witches") == normalize_tag_key("witch")
+        assert normalize_tag_key("Superheroes") == normalize_tag_key("superhero")
+        assert normalize_tag_key("Shoes") == "shoe"
+
     def test_ampersand_and_punctuation(self):
         assert normalize_tag_key("Sword & Sorcery") == normalize_tag_key("sword and sorcery")
 
@@ -41,12 +47,19 @@ class TestCuratedStrength:
 
     def test_moral_ambiguity_relates_to_its_family(self):
         theme = normalize_tag_key("moral ambiguity")
-        for related in ("antihero", "Crime", "Film Noir", "corruption", "ethical dilemma"):
+        for related in ("antihero", "Mafia", "Film Noir", "corruption", "ethical dilemma"):
             assert curated_strength(theme, normalize_tag_key(related)) == FAMILY_STRENGTH, related
 
     def test_relation_is_symmetric(self):
         a, b = normalize_tag_key("revenge"), normalize_tag_key("betrayal")
         assert curated_strength(a, b) == curated_strength(b, a) == FAMILY_STRENGTH
+
+    @pytest.mark.parametrize("genre", ["Crime", "Thriller", "Family", "Comedy", "History", "War", "Fiction"])
+    def test_broad_genres_are_never_related_only_identical(self, genre):
+        key = normalize_tag_key(genre)
+        assert curated_strength(key, key) == 1.0
+        for other in ("moral ambiguity", "dysfunctional family", "satire", "detective", "soldier"):
+            assert curated_strength(normalize_tag_key(other), key) == 0, other
 
     def test_unrelated_and_unknown_tags_have_no_strength(self):
         assert curated_strength(normalize_tag_key("moral ambiguity"), normalize_tag_key("romantic comedy")) == 0
@@ -54,8 +67,10 @@ class TestCuratedStrength:
 
 
 class TestCooccurrenceStrength:
-    def test_needs_more_than_one_shared_work(self):
+    def test_needs_at_least_three_shared_works(self):
         assert cooccurrence_strength(1, 1, 1) == 0
+        assert cooccurrence_strength(2, 2, 2) == 0
+        assert cooccurrence_strength(3, 3, 3) > 0
 
     def test_rare_overlap_with_a_common_tag_is_ignored(self):
         # "Fiction" on 100 works shares 3 with a niche tag: Jaccard 3/102
@@ -64,3 +79,13 @@ class TestCooccurrenceStrength:
     def test_strength_scales_with_jaccard_and_is_capped(self):
         assert cooccurrence_strength(4, 5, 5) == pytest.approx(COOCCURRENCE_MAX_STRENGTH * 4 / 6, abs=1e-3)
         assert cooccurrence_strength(5, 5, 5) == COOCCURRENCE_MAX_STRENGTH
+
+
+class TestCanLearnLinks:
+    @pytest.mark.parametrize("tag", ["Los Angeles", "new york city", "1970s", "Berlin, Germany", "Crime", "Drama"])
+    def test_places_years_and_broad_genres_are_excluded(self, tag):
+        assert not can_learn_links(normalize_tag_key(tag))
+
+    @pytest.mark.parametrize("tag", ["heist", "small town", "american dream", "police state", "island", "revenge"])
+    def test_themes_are_allowed_even_with_place_like_words(self, tag):
+        assert can_learn_links(normalize_tag_key(tag))

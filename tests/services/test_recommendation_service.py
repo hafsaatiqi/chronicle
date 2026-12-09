@@ -125,14 +125,16 @@ async def test_net_negative_tag_match_is_excluded():
 
 async def test_results_are_sorted_by_score_and_respect_limit():
     strong_tag = make_tag("Epic Scope")
+    second_tag = make_tag("Space Politics")
     weak_tag = make_tag("Slow Burn")
 
-    high_score_work = make_work("High Score", [make_work_tag(strong_tag), make_work_tag(strong_tag)])
+    high_score_work = make_work("High Score", [make_work_tag(strong_tag), make_work_tag(second_tag)])
     low_score_work = make_work("Low Score", [make_work_tag(weak_tag)])
 
     service = make_service(
         tag_rows=[
             (strong_tag.id, strong_tag.name, "POSITIVE", "Source A"),
+            (second_tag.id, second_tag.name, "POSITIVE", "Source A"),
             (weak_tag.id, weak_tag.name, "POSITIVE", "Source B"),
         ],
         candidates=[low_score_work, high_score_work],
@@ -203,7 +205,7 @@ async def test_spelling_variant_counts_as_exact_match_across_tag_rows():
 
 async def test_user_theme_reaches_related_catalog_tags_across_media():
     user_tag = make_tag("moral ambiguity")
-    film = make_work("The Godfather", [make_work_tag(make_tag("Crime")), make_work_tag(make_tag("Drama"))], medium="FILM")
+    film = make_work("The Godfather", [make_work_tag(make_tag("Mafia")), make_work_tag(make_tag("Drama"))], medium="FILM")
     book = make_work("The Talented Mr. Ripley", [make_work_tag(make_tag("Antiheroes"))], medium="BOOK")
     unrelated = make_work("Paddington", [make_work_tag(make_tag("Family Comedy"))], medium="FILM")
     service = make_service(
@@ -218,7 +220,7 @@ async def test_user_theme_reaches_related_catalog_tags_across_media():
     godfather = by_title["The Godfather"]
     assert godfather.score == 0.5
     match = godfather.matched_tags[0]
-    assert (match.tag_name, match.match_type, match.via_tag) == ("Crime", "RELATED", "moral ambiguity")
+    assert (match.tag_name, match.match_type, match.via_tag) == ("Mafia", "RELATED", "moral ambiguity")
     assert match.source_works == ["Breaking Bad"]
 
 
@@ -235,7 +237,7 @@ async def test_exact_match_outranks_related_match():
 
 
 async def test_one_preference_adds_only_its_best_related_tag_per_work():
-    user_tag = make_tag("horror")
+    user_tag = make_tag("supernatural")
     stuffed = make_work(
         "Stuffed",
         [make_work_tag(make_tag(n)) for n in ("Ghost", "Vampire", "Zombie", "Haunted House", "Gothic")],
@@ -305,3 +307,82 @@ async def test_weak_cooccurrence_is_ignored():
     )
 
     assert await service.get_recommendations(FAKE_USER) == []
+
+
+# --------------------------------------------------------------------------- review regressions
+
+
+async def test_one_related_work_tag_is_claimed_by_only_one_preference():
+    # Five mystery-family preferences used to each claim the same related tag: 5 x 0.5 = 2.5,
+    # which beat a work with two true matches (2.0).
+    prefs = [make_tag(n) for n in ("detective", "murder", "police", "investigation", "whodunit")]
+    one_related = make_work("Related Only", [make_work_tag(make_tag("Serial Killer"))])
+    two_exact = make_work("Two Exact", [make_work_tag(prefs[0]), make_work_tag(prefs[1])])
+    service = make_service(
+        tag_rows=[(t.id, t.name, "POSITIVE", "Source") for t in prefs],
+        candidates=[one_related, two_exact],
+    )
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert [r.work.title for r in recs] == ["Two Exact", "Related Only"]
+    related = recs[1]
+    assert related.score == 0.5
+    assert [m.tag_name for m in related.matched_tags] == ["Serial Killer"]
+
+
+async def test_related_matches_pair_preferences_and_work_tags_one_to_one():
+    prefs = [make_tag("ghost"), make_tag("vampire")]
+    work = make_work("Two Related", [make_work_tag(make_tag("Zombie")), make_work_tag(make_tag("Gothic"))])
+    service = make_service(tag_rows=[(t.id, t.name, "POSITIVE", "Source") for t in prefs], candidates=[work])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    # two distinct preferences, two distinct related tags: both count, each once
+    assert recs[0].score == 1.0
+    assert sorted(m.tag_name for m in recs[0].matched_tags) == ["Gothic", "Zombie"]
+    assert sorted(m.via_tag for m in recs[0].matched_tags) == ["ghost", "vampire"]
+
+
+async def test_spelling_variants_on_one_work_count_once():
+    pref = make_tag("Mystery")
+    book = make_work(
+        "Variant Pile",
+        [make_work_tag(make_tag(n)) for n in ("Mystery", "Mysteries", "Mystery fiction", "Detective and mystery stories")],
+    )
+    service = make_service(tag_rows=[(pref.id, pref.name, "POSITIVE", "Source")], candidates=[book])
+
+    recs = await service.get_recommendations(FAKE_USER)
+
+    assert recs[0].score == 1
+    assert len(recs[0].matched_tags) == 1
+
+
+async def test_broad_genre_tags_only_match_exactly():
+    pref = make_tag("dysfunctional family")
+    kids_film = make_work("Paddington", [make_work_tag(make_tag("Family")), make_work_tag(make_tag("Comedy"))])
+    service = make_service(tag_rows=[(pref.id, pref.name, "POSITIVE", "Source")], candidates=[kids_film])
+
+    assert await service.get_recommendations(FAKE_USER) == []
+
+
+async def test_places_and_broad_genres_are_not_learned_as_links():
+    pref = make_tag("heist")
+    la_film = make_work("Drive", [make_work_tag(make_tag("Los Angeles"))])
+    crime_film = make_work("Generic", [make_work_tag(make_tag("Crime"))])
+    service = make_service(
+        tag_rows=[(pref.id, pref.name, "POSITIVE", "Heat")],
+        candidates=[la_film, crime_film],
+        cooccurrence_rows=[(pref.id, "Los Angeles", 5, 5, 6), (pref.id, "Crime", 5, 5, 6)],
+    )
+
+    assert await service.get_recommendations(FAKE_USER) == []
+
+
+async def test_broad_preference_skips_the_cooccurrence_query():
+    pref = make_tag("Drama")
+    service = make_service(tag_rows=[(pref.id, pref.name, "POSITIVE", "Source")], candidates=[])
+
+    await service.get_recommendations(FAKE_USER)
+
+    assert service.repository.cooccurrence_requested_for is None

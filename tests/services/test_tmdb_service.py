@@ -1,3 +1,4 @@
+import httpx
 from types import SimpleNamespace
 
 from app.services.tmdb_service import MAX_KEYWORDS_PER_FILM, TMDBService
@@ -51,3 +52,34 @@ async def test_failed_details_call_keeps_genres_only():
 
     assert work.subjects == ["Crime", "Drama"]
     assert work.creator == "Unknown"
+
+
+def _patch_transport(monkeypatch, handler):
+    real_client = httpx.AsyncClient
+
+    def client_with_transport(*args, **kwargs):
+        return real_client(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("app.services.tmdb_service.httpx.AsyncClient", client_with_transport)
+
+
+async def test_get_keywords_reads_movie_keywords_and_caps_them(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        names = [{"id": i, "name": f"kw {i}"} for i in range(MAX_KEYWORDS_PER_FILM + 3)]
+        return httpx.Response(200, json={"id": 238, "keywords": names})
+
+    _patch_transport(monkeypatch, handler)
+
+    keywords = await TMDBService().get_keywords("238")
+
+    assert seen == ["/3/movie/238/keywords"]
+    assert keywords == [f"kw {i}" for i in range(MAX_KEYWORDS_PER_FILM)]
+
+
+async def test_get_keywords_returns_none_when_tmdb_fails(monkeypatch):
+    _patch_transport(monkeypatch, lambda request: httpx.Response(503))
+
+    assert await TMDBService().get_keywords("238") is None

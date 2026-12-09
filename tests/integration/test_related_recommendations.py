@@ -16,16 +16,21 @@ FILMS = [
                subjects=["Crime", "Drama", "mafia"]),
     WorkCreate(medium="FILM", title="Goodfellas", creator="Scorsese", external_id="TMDB-GFL",
                subjects=["Crime", "mafia", "biography"]),
-    WorkCreate(medium="FILM", title="Casino", creator="Scorsese", external_id="TMDB-CAS",
-               subjects=["mafia", "las vegas"]),
+    WorkCreate(medium="FILM", title="Knives Out", creator="Rian Johnson", external_id="TMDB-KO",
+               subjects=["Crime", "Mystery", "whodunit"]),
     WorkCreate(medium="FILM", title="Paddington", creator="Paul King", external_id="TMDB-PAD",
                subjects=["Family", "Comedy"]),
+    # heist + "professional criminal" share 3 works, and so do heist + "los angeles"
     WorkCreate(medium="FILM", title="Heat", creator="Michael Mann", external_id="TMDB-HEAT",
-               subjects=["heist", "los angeles"]),
+               subjects=["heist", "professional criminal", "los angeles"]),
     WorkCreate(medium="FILM", title="Thief", creator="Michael Mann", external_id="TMDB-THIEF",
-               subjects=["heist", "los angeles"]),
+               subjects=["heist", "professional criminal", "los angeles"]),
+    WorkCreate(medium="FILM", title="Ronin", creator="John Frankenheimer", external_id="TMDB-RONIN",
+               subjects=["heist", "professional criminal", "los angeles"]),
     WorkCreate(medium="FILM", title="Collateral", creator="Michael Mann", external_id="TMDB-COLL",
-               subjects=["los angeles", "taxi"]),
+               subjects=["professional criminal", "taxi"]),
+    WorkCreate(medium="FILM", title="Drive", creator="Nicolas Winding Refn", external_id="TMDB-DRIVE",
+               subjects=["los angeles", "getaway driver"]),
 ]
 
 
@@ -54,7 +59,7 @@ async def _log_and_tag(client, headers, title, medium, tag_name, sentiment="POSI
 
 async def test_theme_tag_on_a_book_recommends_related_films(client, auth_headers):
     alice = auth_headers("user_alice")
-    for title in ("godfather", "goodfellas", "casino", "paddington"):
+    for title in ("godfather", "goodfellas", "knives", "paddington"):
         await client.get("/works/search", params={"q": title, "medium": "FILM"})
 
     await _log_and_tag(client, alice, "blood meridian", "BOOK", "morally grey")
@@ -62,27 +67,55 @@ async def test_theme_tag_on_a_book_recommends_related_films(client, auth_headers
     recs = (await client.get("/recommendations", headers=alice)).json()
     by_title = {rec["work"]["title"]: rec for rec in recs}
 
-    # "morally grey" ~ moral ambiguity ~ crime (curated family); Casino and Paddington share nothing with it
+    # "morally grey" ~ moral ambiguity ~ mafia (curated family). The broad "Crime" genre that all three
+    # crime films share is not a related match, so Knives Out isn't pulled in by it.
     assert set(by_title) == {"The Godfather", "Goodfellas"}
     match = by_title["The Godfather"]["matched_tags"][0]
-    assert match["tag_name"] == "Crime" and match["match_type"] == "RELATED"
+    assert match["tag_name"] == "mafia" and match["match_type"] == "RELATED"
     assert match["via_tag"] == "morally grey" and match["source_works"] == ["Blood Meridian"]
     assert by_title["The Godfather"]["score"] == 0.5
 
 
-async def test_cooccurring_catalog_tags_link_up(client, auth_headers):
+async def test_cooccurring_theme_tags_link_up_but_places_do_not(client, auth_headers):
     bob = auth_headers("user_bob")
-    for title in ("heat", "thief", "collateral", "paddington"):
+    for title in ("heat", "thief", "ronin", "collateral", "drive"):
         await client.get("/works/search", params={"q": title, "medium": "FILM"})
 
-    # "heist" and "los angeles" share 2 works (Heat, Thief) and aren't in any curated family, so
-    # the only way Collateral can surface is the link learned from the catalog.
     await _log_and_tag(client, bob, "heat", "FILM", "heist")
     recs = {rec["work"]["title"]: rec for rec in (await client.get("/recommendations", headers=bob)).json()}
 
-    assert set(recs) == {"Thief", "Collateral"}
+    # Collateral surfaces only through the learned heist ~ "professional criminal" link (3 shared
+    # works, Jaccard 3/4). Drive shares only "los angeles", a place, which is never learned.
+    assert set(recs) == {"Thief", "Ronin", "Collateral"}
     assert recs["Thief"]["score"] == 1
     assert [m["match_type"] for m in recs["Thief"]["matched_tags"]] == ["EXACT"]  # no double counting
     match = recs["Collateral"]["matched_tags"][0]
-    assert (match["tag_name"], match["match_type"], match["via_tag"]) == ("los angeles", "RELATED", "heist")
-    assert recs["Collateral"]["score"] == 0.33  # 0.5 x Jaccard 2/3
+    assert (match["tag_name"], match["match_type"], match["via_tag"]) == ("professional criminal", "RELATED", "heist")
+    assert recs["Collateral"]["score"] == 0.38  # 0.5 x Jaccard 3/4
+
+
+async def test_backfill_adds_keywords_to_existing_films(client, session_maker, monkeypatch):
+    from app.models.enums import Medium
+    from app.services.work_service import WorkService
+
+    await client.get("/works/search", params={"q": "godfather", "medium": "FILM"})
+    await client.get("/works/search", params={"q": "paddington", "medium": "FILM"})
+
+    keywords = {"TMDB-GF": ["moral ambiguity", "Mafia", "new york city"], "TMDB-PAD": None}  # None = TMDB down
+
+    async def fake_get_keywords(self, tmdb_id):
+        return keywords[tmdb_id]
+
+    monkeypatch.setattr(TMDBService, "get_keywords", fake_get_keywords)
+
+    async with session_maker() as session:
+        assert await WorkService(session).backfill_film_keywords() == (1, 1)
+    async with session_maker() as session:  # re-running changes nothing
+        assert await WorkService(session).backfill_film_keywords() == (0, 1)
+
+    async with session_maker() as session:
+        films = await WorkService(session).work_repository.list_by_medium_with_tags(Medium.FILM.value)
+    tags = {w.title: sorted(wt.tag.name for wt in w.work_tags) for w in films}
+    # "Mafia" is the same tag as the existing "mafia", so it isn't added twice
+    assert tags["The Godfather"] == ["Crime", "Drama", "mafia", "moral ambiguity", "new york city"]
+    assert tags["Paddington"] == ["Comedy", "Family"]

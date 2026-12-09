@@ -9,7 +9,12 @@ from app.models.work import Work
 from app.repositories.recommendation_repository import RecommendationRepository
 from app.schemas.recommendation import MatchedTag, RecommendationResponse
 from app.schemas.work import WorkResponse
-from app.services.tag_relations import cooccurrence_strength, curated_strength, normalize_tag_key
+from app.services.tag_relations import (
+    can_learn_links,
+    cooccurrence_strength,
+    curated_strength,
+    normalize_tag_key,
+)
 
 _DEFAULT_LIMIT = 10
 
@@ -68,14 +73,21 @@ class RecommendationService:
 
     async def _learned_links(self, preferences: dict[str, _Preference]) -> dict[tuple[str, str], float]:
         """(preference key, catalog tag key) -> strength, from tags that keep appearing on the same works."""
-        key_by_tag_id = {tag_id: key for key, pref in preferences.items() for tag_id in pref.tag_ids}
+        key_by_tag_id = {
+            tag_id: key for key, pref in preferences.items() if can_learn_links(key) for tag_id in pref.tag_ids
+        }
+        if not key_by_tag_id:
+            return {}
         links: dict[tuple[str, str], float] = {}
         rows = await self.repository.get_tag_cooccurrence(set(key_by_tag_id))
         for tag_id, other_name, shared, works_with_tag, works_with_other in rows:
+            other_key = normalize_tag_key(other_name)
+            if not can_learn_links(other_key):
+                continue
             strength = cooccurrence_strength(shared, works_with_tag, works_with_other)
             if strength <= 0:
                 continue
-            pair = (key_by_tag_id[tag_id], normalize_tag_key(other_name))
+            pair = (key_by_tag_id[tag_id], other_key)
             links[pair] = max(links.get(pair, 0.0), strength)
         return links
 
@@ -87,35 +99,47 @@ class RecommendationService:
     ) -> tuple[float, list[MatchedTag]]:
         score = 0.0
         matched: list[MatchedTag] = []
-        work_tags = [(normalize_tag_key(wt.tag.name), wt.tag.name) for wt in work.work_tags]
 
-        # Exact matches count in full, once per work tag, exactly as before.
-        exact_keys: set[str] = set()
-        for key, name in work_tags:
-            pref = preferences.get(key)
-            if pref is None:
-                continue
-            exact_keys.add(key)
+        # One entry per normalized key: "Mystery", "Mysteries" and "Mystery fiction" on the same book
+        # are one tag, and count once.
+        work_tags: dict[str, str] = {}
+        for wt in work.work_tags:
+            work_tags.setdefault(normalize_tag_key(wt.tag.name), wt.tag.name)
+
+        # Exact matches count in full.
+        exact_keys = {key for key in work_tags if key in preferences}
+        for key in exact_keys:
+            pref = preferences[key]
             score += pref.weight
-            matched.append(_matched_tag(name, pref, pref.weight, MatchType.EXACT))
+            matched.append(_matched_tag(work_tags[key], pref, pref.weight, MatchType.EXACT))
 
-        # Related matches: each preference that didn't match exactly adds its single best related
-        # tag on this work, so a work stuffed with near-synonyms can't outscore a true match.
+        # Related matches pair preferences with work tags one-to-one, strongest pairs first: a work tag
+        # is used by at most one preference and a preference by at most one work tag, and neither
+        # takes part if it already matched exactly. So five mystery-ish preferences can't each claim
+        # the same "Thriller", and a pile of near-synonyms can't outscore a true match.
+        pairs: list[tuple[float, str, str]] = []
         for pref_key, pref in preferences.items():
             if pref_key in exact_keys:
                 continue
-            best_strength, best_name = 0.0, None
-            for key, name in work_tags:
+            for key in work_tags:
                 if key in exact_keys:
                     continue
                 strength = max(curated_strength(pref_key, key), learned_links.get((pref_key, key), 0.0))
-                if strength > best_strength:
-                    best_strength, best_name = strength, name
-            if best_name is None:
+                if strength > 0:
+                    pairs.append((abs(pref.weight) * strength, pref_key, key))
+        pairs.sort(key=lambda p: p[0], reverse=True)
+
+        used_prefs: set[str] = set()
+        used_tags: set[str] = set()
+        for magnitude, pref_key, key in pairs:
+            if pref_key in used_prefs or key in used_tags:
                 continue
-            contribution = round(pref.weight * best_strength, 2)
+            used_prefs.add(pref_key)
+            used_tags.add(key)
+            pref = preferences[pref_key]
+            contribution = round(magnitude if pref.weight > 0 else -magnitude, 2)
             score += contribution
-            matched.append(_matched_tag(best_name, pref, contribution, MatchType.RELATED))
+            matched.append(_matched_tag(work_tags[key], pref, contribution, MatchType.RELATED))
 
         return score, matched
 

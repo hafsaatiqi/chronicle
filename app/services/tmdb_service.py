@@ -27,6 +27,19 @@ class TMDBService:
         except httpx.HTTPError:
             return []
 
+    async def get_keywords(self, tmdb_id: str) -> list[str] | None:
+        """Keyword names for one film, or None if TMDB couldn't be reached (so callers can retry later)."""
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(
+                    f"{TMDB_BASE_URL}/movie/{tmdb_id}/keywords", params={"api_key": settings.tmdb_api_key}
+                )
+                response.raise_for_status()
+        except httpx.HTTPError:
+            return None
+        keywords = [kw["name"] for kw in response.json().get("keywords", []) if kw.get("name")]
+        return keywords[:MAX_KEYWORDS_PER_FILM]
+
     def _is_mappable(self, doc: dict) -> bool:
         return doc.get("id") is not None and bool(doc.get("title"))
 

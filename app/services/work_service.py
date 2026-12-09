@@ -9,6 +9,7 @@ from app.repositories.tag_repository import TagRepository
 from app.repositories.work_repository import WorkRepository
 from app.repositories.work_tag_repository import WorkTagRepository
 from app.services.open_library_service import OpenLibraryService
+from app.services.tag_relations import normalize_tag_key
 from app.services.tmdb_service import TMDBService
 
 RESULT_LIMIT = 10
@@ -97,6 +98,28 @@ class WorkService:
 
         return local_results + newly_created
 
+    async def backfill_film_keywords(self) -> tuple[int, int]:
+        """Add TMDB keywords to films ingested before keywords were fetched. Safe to re-run: tags a film
+        already has are kept and take their slots first. Returns (films updated, films TMDB failed on)."""
+        tmdb = self._external_services[Medium.FILM.value]
+        updated = failed = 0
+        for work in await self.work_repository.list_by_medium_with_tags(Medium.FILM.value):
+            keywords = await tmdb.get_keywords(work.external_id)
+            if keywords is None:
+                failed += 1
+                continue
+            existing = {normalize_tag_key(wt.tag.name) for wt in work.work_tags}
+            subjects = [wt.tag.name for wt in work.work_tags] + keywords
+            new = [(n, c) for n, c in self._select_tag_candidates(subjects) if normalize_tag_key(n) not in existing]
+            for name, category in new:
+                tag = await self.tag_repository.get_or_create(name, category)
+                if await self.work_tag_repository.get_by_work_and_tag(work.id, tag.id) is None:
+                    await self.work_tag_repository.add_tag_to_work(work.id, tag.id, TagSource.CATALOG.value)
+            if new:
+                updated += 1
+                await self.db.commit()
+        return updated, failed
+
     async def _attach_catalog_tags(self, work: Work, subjects: list[str]) -> None:
         for name, category in self._select_tag_candidates(subjects):
             tag = await self.tag_repository.get_or_create(name, category)
@@ -110,7 +133,8 @@ class WorkService:
         for subject in subjects:
             cleaned = subject.strip()
             key = cleaned.lower()
-            if not cleaned or key in seen:
+            # "Mystery", "Mysteries" and "Mystery fiction" are one tag; only the first takes a slot.
+            if not cleaned or normalize_tag_key(cleaned) in seen:
                 continue
             if (
                 len(cleaned) > _MAX_SUBJECT_LENGTH
@@ -121,7 +145,7 @@ class WorkService:
                 or any(junk in key for junk in _JUNK_SUBJECT_SUBSTRINGS)
             ):
                 continue
-            seen.add(key)
+            seen.add(normalize_tag_key(cleaned))
             category = TagCategory.GENRE.value if any(g in key for g in _GENRE_KEYWORDS) else TagCategory.THEME.value
             candidates.append((cleaned, category))
             if len(candidates) >= MAX_CATALOG_TAGS_PER_WORK:
