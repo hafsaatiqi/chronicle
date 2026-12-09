@@ -8,12 +8,17 @@ whichever of these ways reaches your database:
        railway ssh
        python -m app.scripts.backfill_film_keywords
 
-2. From your own machine, from the repo root. `railway run` injects the service's variables, but
-   Railway's DATABASE_URL uses the private network (`*.railway.internal`), which your machine can't
-   reach, so point it at the database's public URL instead (DATABASE_PUBLIC_URL on the Postgres
-   service; `postgres://` URLs are fine):
+2. From your own machine, from the repo root. The app's settings load at startup, so every required
+   variable must be set: DATABASE_URL, TMDB_API_KEY, CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY and
+   CLERK_ISSUER. Either `railway run` (injects the service's variables) or a `.env` file in the repo
+   root (see .env.example) covers them. Railway's DATABASE_URL uses the private network
+   (`*.railway.internal`), which your machine can't reach, so override just that one with the Postgres
+   service's DATABASE_PUBLIC_URL (`postgres://` URLs are fine):
 
-       DATABASE_URL="<DATABASE_PUBLIC_URL>" TMDB_API_KEY="<key>" python -m app.scripts.backfill_film_keywords
+       railway run sh -c 'DATABASE_URL="$DATABASE_PUBLIC_URL" python -m app.scripts.backfill_film_keywords'
+
+   (`railway run` uses the linked service's variables; if DATABASE_PUBLIC_URL isn't among them, add a
+   reference to it on that service, or paste the value from the Postgres service.)
 """
 import asyncio
 import os
