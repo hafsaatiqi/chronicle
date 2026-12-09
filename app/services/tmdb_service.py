@@ -6,6 +6,9 @@ from app.schemas.work import WorkCreate
 
 TMDB_BASE_URL = "https://api.themoviedb.org/3"
 TMDB_POSTER_URL = "https://image.tmdb.org/t/p/w300{poster_path}"
+# TMDB keywords ("moral ambiguity", "antihero", "revenge") are far more specific than its ~20 genres,
+# so they're what lets a user's theme tags match films. Genres still come first.
+MAX_KEYWORDS_PER_FILM = 10
 
 
 class TMDBService:
@@ -24,6 +27,21 @@ class TMDBService:
         except httpx.HTTPError:
             return []
 
+    async def get_keywords(self, tmdb_id: str) -> list[str] | None:
+        """Keyword names for one film; [] if TMDB no longer has it; None if TMDB couldn't be reached (retry later)."""
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(
+                    f"{TMDB_BASE_URL}/movie/{tmdb_id}/keywords", params={"api_key": settings.tmdb_api_key}
+                )
+                if response.status_code == 404:
+                    return []  # TMDB no longer has this film; retrying won't help
+                response.raise_for_status()
+        except httpx.HTTPError:
+            return None
+        keywords = [kw["name"] for kw in response.json().get("keywords", []) if kw.get("name")]
+        return keywords[:MAX_KEYWORDS_PER_FILM]
+
     def _is_mappable(self, doc: dict) -> bool:
         return doc.get("id") is not None and bool(doc.get("title"))
 
@@ -36,25 +54,31 @@ class TMDBService:
         tmdb_id = doc["id"]
         poster_path = doc.get("poster_path")
         cover_url = TMDB_POSTER_URL.format(poster_path=poster_path) if poster_path else None
-        subjects = [genre_map[gid] for gid in doc.get("genre_ids", []) if gid in genre_map]
+        genres = [genre_map[gid] for gid in doc.get("genre_ids", []) if gid in genre_map]
+        director, keywords = await self._get_director_and_keywords(client, tmdb_id)
 
         return WorkCreate(
             medium=Medium.FILM.value,
             title=doc["title"],
-            creator=await self._get_director(client, tmdb_id) or "Unknown",
+            creator=director or "Unknown",
             external_id=str(tmdb_id),
             synopsis=doc.get("overview") or None,
             cover_url=cover_url,
-            subjects=subjects,
+            subjects=genres + keywords[:MAX_KEYWORDS_PER_FILM],
         )
 
-    async def _get_director(self, client: httpx.AsyncClient, tmdb_id: int) -> str | None:
+    async def _get_director_and_keywords(self, client: httpx.AsyncClient, tmdb_id: int) -> tuple[str | None, list[str]]:
+        """One details call returns both credits and keywords, so keywords cost no extra request."""
         response = await client.get(
-            f"{TMDB_BASE_URL}/movie/{tmdb_id}/credits", params={"api_key": settings.tmdb_api_key}
+            f"{TMDB_BASE_URL}/movie/{tmdb_id}",
+            params={"api_key": settings.tmdb_api_key, "append_to_response": "credits,keywords"},
         )
         if response.status_code != 200:
-            return None
+            return None, []
+        body = response.json()
         director = next(
-            (member for member in response.json().get("crew", []) if member.get("job") == "Director"), None
+            (member for member in (body.get("credits") or {}).get("crew", []) if member.get("job") == "Director"),
+            None,
         )
-        return director.get("name") if director else None
+        keywords = [kw["name"] for kw in (body.get("keywords") or {}).get("keywords", []) if kw.get("name")]
+        return (director.get("name") if director else None), keywords

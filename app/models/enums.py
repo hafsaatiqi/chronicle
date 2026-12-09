@@ -30,3 +30,8 @@ class InteractionStatus(str, Enum):
 class Sentiment(str, Enum):
     POSITIVE = "POSITIVE"
     NEGATIVE = "NEGATIVE"
+
+
+class MatchType(str, Enum):
+    EXACT = "EXACT"
+    RELATED = "RELATED"

@@ -62,6 +62,14 @@ class TestSelectTagCandidates:
         assert len(candidates) == 1
         assert candidates[0][0] == "Science Fiction"
 
+    def test_dedupes_spelling_variants_so_they_dont_take_extra_slots(self):
+        service = make_service()
+        subjects = ["Mystery", "Mysteries", "Mystery fiction", "Detective and mystery stories", "Witches", "Witch"]
+
+        candidates = service._select_tag_candidates(subjects)
+
+        assert [name for name, _ in candidates] == ["Mystery", "Witches"]
+
     def test_caps_results_at_max_per_work(self):
         service = make_service()
         subjects = [f"Theme {i}" for i in range(MAX_CATALOG_TAGS_PER_WORK + 10)]

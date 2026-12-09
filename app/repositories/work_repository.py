@@ -3,8 +3,10 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.work import Work
+from app.models.work_tag import WorkTag
 from app.schemas.work import WorkCreate
 
 
@@ -41,5 +43,14 @@ class WorkRepository:
             select(Work)
             .where(Work.title.ilike(f"%{query}%"), Work.medium == medium)
             .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_by_medium_with_tags(self, medium: str) -> list[Work]:
+        result = await self.db.execute(
+            select(Work)
+            .where(Work.medium == medium)
+            .options(selectinload(Work.work_tags).selectinload(WorkTag.tag))
+            .order_by(Work.created_at)
         )
         return list(result.scalars().all())
